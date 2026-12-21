@@ -135,10 +135,17 @@ static void hookAll(void) {
 }
 
 // ============ 类名扫描（小白找符号用） ============
-static void dumpAllMethods(NSMutableString *out, Class cls) {
+static void dumpMethodsBoth(NSMutableString *out, Class cls) {
     unsigned int n = 0;
     Method *ms = class_copyMethodList(cls, &n);
+    [out appendString:@"  -- 实例方法 --\n"];
     for (unsigned int i = 0; i < n; i++) [out appendFormat:@"  %@\n", NSStringFromSelector(method_getName(ms[i]))];
+    free(ms);
+    Class mc = object_getClass(cls);
+    n = 0;
+    ms = class_copyMethodList(mc, &n);
+    [out appendString:@"  -- 类方法 --\n"];
+    for (unsigned int i = 0; i < n; i++) [out appendFormat:@"  + %@\n", NSStringFromSelector(method_getName(ms[i]))];
     free(ms);
 }
 
@@ -152,43 +159,16 @@ static void dumpAllProps(NSMutableString *out, Class cls) {
 
 static NSString *scanReport(UIViewController *hallVC) {
     NSMutableString *out = [NSMutableString string];
-
-    [out appendString:@"==== 抢单/接单方法 ====\n"];
-    unsigned int n = 0;
-    Class *classes = objc_copyClassList(&n);
-    int hit = 0;
-    for (unsigned int i = 0; i < n && hit < 150; i++) {
-        const char *cn = class_getName(classes[i]);
-        if (!cn) continue;
-        NSString *cname = [NSString stringWithUTF8String:cn];
-        unsigned int m = 0;
-        Method *ms = class_copyMethodList(classes[i], &m);
-        for (unsigned int j = 0; j < m && hit < 150; j++) {
-            NSString *sel = NSStringFromSelector(method_getName(ms[j]));
-            NSString *l = [sel lowercaseString];
-            if ([l containsString:@"grab"] || [l containsString:@"rob"] ||
-                [l containsString:@"snatch"] || [l containsString:@"rush"]) {
-                [out appendFormat:@"  [%@] %@\n", cname, sel];
-                hit++;
-            }
-        }
-        free(ms);
-    }
-    free(classes);
-    if (hit == 0) [out appendString:@"  (无)\n"];
-
-    NSArray *targets = @[@"BMCSTaskMapAdapter", @"BMPWaybillItem",
-                         @"BMCSTaskMapListFactory", @"BMCSWaybillDetailHelper"];
+    NSArray *targets = @[@"BMPWaybillItem", @"BMCSTaskMapAdapter",
+                         @"BMPCellViewModel", @"BMPWaybillParticipantGrabOperation"];
     for (NSString *tn in targets) {
         Class c = NSClassFromString(tn);
         if (!c) { [out appendFormat:@"\n==== %@ (不存在) ====\n", tn]; continue; }
         [out appendFormat:@"\n==== %@ ====\n", tn];
-        [out appendString:@"-- 方法 --\n"];
-        dumpAllMethods(out, c);
+        dumpMethodsBoth(out, c);
         [out appendString:@"-- 属性 --\n"];
         dumpAllProps(out, c);
     }
-
     return out;
 }
 
