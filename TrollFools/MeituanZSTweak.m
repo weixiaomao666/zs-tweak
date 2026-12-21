@@ -135,66 +135,60 @@ static void hookAll(void) {
 }
 
 // ============ 类名扫描（小白找符号用） ============
-static BOOL zs_classHit(NSString *name) {
-    NSString *l = [name lowercaseString];
-    NSArray *kw = @[@"task",@"grab",@"rob",@"rush",@"hall",@"waybill",@"snatch",
-                    @"order",@"deliver",@"dispatch",@"receive"];
-    for (NSString *k in kw) if ([l containsString:k]) return YES;
-    return NO;
+static void dumpAllMethods(NSMutableString *out, Class cls) {
+    unsigned int n = 0;
+    Method *ms = class_copyMethodList(cls, &n);
+    for (unsigned int i = 0; i < n; i++) [out appendFormat:@"  %@\n", NSStringFromSelector(method_getName(ms[i]))];
+    free(ms);
 }
 
-static BOOL zs_noise(NSString *name) {
-    NSArray *p = @[@"Swift",@"_Tt",@"Foundation",@"CoreMIDI",@"JetEngine",@"Network",
-                   @"UIKit",@"NS",@"CA",@"Metal",@"Core",@"CF",@"WebKit",@"Quartz",
-                   @"WX",@"WK",@"RNSVG",@"RCT",@"GDT",@"BU",@"CSJ",@"CT",@"AMS",
-                   @"UIView",@"UIScroll",@"UIButton",@"UIImage",@"UILabel"];
-    for (NSString *k in p) if ([name hasPrefix:k]) return YES;
-    return NO;
-}
-
-static BOOL zs_methodHit(NSString *sel) {
-    NSString *l = [sel lowercaseString];
-    NSArray *kw = @[@"grab",@"rob",@"rush",@"snatch",@"task",@"order",@"waybill",
-                    @"receive",@"accept",@"hall",@"list",@"price",@"distance",@"fee",
-                    @"amount",@"reward",@"deliver",@"dispatch",@"take"];
-    for (NSString *k in kw) if ([l containsString:k]) return YES;
-    return NO;
+static void dumpAllProps(NSMutableString *out, Class cls) {
+    unsigned int n = 0;
+    objc_property_t *ps = class_copyPropertyList(cls, &n);
+    for (unsigned int i = 0; i < n; i++) [out appendFormat:@"  %@ : %s\n",
+        [NSString stringWithUTF8String:property_getName(ps[i])], property_getAttributes(ps[i])];
+    free(ps);
 }
 
 static NSString *scanReport(UIViewController *hallVC) {
     NSMutableString *out = [NSMutableString string];
-    [out appendString:@"==== 订单/抢单相关类 ====\n"];
+
+    [out appendString:@"==== 抢单/接单方法 ====\n"];
     unsigned int n = 0;
     Class *classes = objc_copyClassList(&n);
-    int cnt = 0;
-    for (unsigned int i = 0; i < n && cnt < 60; i++) {
+    int hit = 0;
+    for (unsigned int i = 0; i < n && hit < 150; i++) {
         const char *cn = class_getName(classes[i]);
         if (!cn) continue;
-        NSString *name = [NSString stringWithUTF8String:cn];
-        if (!zs_classHit(name) || zs_noise(name)) continue;
-        [out appendFormat:@"\n>>> %@\n", name];
-
+        NSString *cname = [NSString stringWithUTF8String:cn];
         unsigned int m = 0;
         Method *ms = class_copyMethodList(classes[i], &m);
-        int mc = 0;
-        for (unsigned int j = 0; j < m && mc < 40; j++) {
+        for (unsigned int j = 0; j < m && hit < 150; j++) {
             NSString *sel = NSStringFromSelector(method_getName(ms[j]));
-            if (zs_methodHit(sel)) { [out appendFormat:@"  %@\n", sel]; mc++; }
+            NSString *l = [sel lowercaseString];
+            if ([l containsString:@"grab"] || [l containsString:@"rob"] ||
+                [l containsString:@"snatch"] || [l containsString:@"rush"]) {
+                [out appendFormat:@"  [%@] %@\n", cname, sel];
+                hit++;
+            }
         }
         free(ms);
-
-        unsigned int pn = 0;
-        objc_property_t *ps = class_copyPropertyList(classes[i], &pn);
-        int pc = 0;
-        for (unsigned int j = 0; j < pn && pc < 20; j++) {
-            NSString *pname = [NSString stringWithUTF8String:property_getName(ps[j])];
-            if (zs_methodHit(pname)) { [out appendFormat:@"  @prop %@ : %s\n", pname, property_getAttributes(ps[j])]; pc++; }
-        }
-        free(ps);
-        cnt++;
     }
     free(classes);
-    if (cnt == 0) [out appendString:@"(没找到，先进入抢单大厅再扫)\n"];
+    if (hit == 0) [out appendString:@"  (无)\n"];
+
+    NSArray *targets = @[@"BMCSTaskMapAdapter", @"BMPWaybillItem",
+                         @"BMCSTaskMapListFactory", @"BMCSWaybillDetailHelper"];
+    for (NSString *tn in targets) {
+        Class c = NSClassFromString(tn);
+        if (!c) { [out appendFormat:@"\n==== %@ (不存在) ====\n", tn]; continue; }
+        [out appendFormat:@"\n==== %@ ====\n", tn];
+        [out appendString:@"-- 方法 --\n"];
+        dumpAllMethods(out, c);
+        [out appendString:@"-- 属性 --\n"];
+        dumpAllProps(out, c);
+    }
+
     return out;
 }
 
