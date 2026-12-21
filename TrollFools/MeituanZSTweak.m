@@ -1,43 +1,32 @@
 // ============================================================
-//  MeituanZSTweak.m  —  美团众包抢单助手（TrollFools 注入版 · 小白版）
+//  MeituanZSTweak.m — 美团众包抢单助手（TrollFools 注入版 · 正式版）
 // ============================================================
+//  功能：
+//   1) 抢单大厅订单按「单价(fee)」从高到低排序
+//   2) 自动抢单：单价>=设定值 且 距离<=设定值 时自动抢
 //  无 substrate 依赖，纯 Objective-C runtime。
-//  注入后 App 右上角出现“⚙”悬浮按钮：
-//    - 点一下：打开设置面板（排序 / 自动抢单 / 最低单价 / 最远距离）
-//    - 面板里点“扫描类名”：把美团众包真实类名显示出来并自动复制，
-//      截图发我，我帮你把下面的占位符换成真实值。
-//
-//  编译：./build.sh  （或 GitHub Actions，见 .github/workflows/build.yml）
+//  注入后右上角出现 ⚙ 悬浮按钮，点开设置。
 
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-// ============ 占位符号（拿到真实值后替换这里） ============
-#define CLS_ORDER_VC   @"MTOrderListViewController"  // 抢单大厅 VC 类名
-#define SEL_ORDERS     @"orders"                     // 返回订单数组的方法名
-#define SEL_PRICE      @"price"                      // 单价属性名
-#define SEL_DIST       @"distance"                   // 距离属性名
-
-// ============ 配置键 ============
-#define kEnabled  @"zs_enabled"
 #define kSort     @"zs_sort"
+#define kEnabled  @"zs_enabled"
 #define kMinPrice @"zs_min_price"
 #define kMaxDist  @"zs_max_dist"
 
-// ============ 配置读写 ============
 static NSUserDefaults *UD(void) { return [NSUserDefaults standardUserDefaults]; }
 static BOOL cfgBool(NSString *k, BOOL d) { id v=[UD() objectForKey:k]; return v?[v boolValue]:d; }
 static NSInteger cfgInt(NSString *k, NSInteger d) { id v=[UD() objectForKey:k]; return v?[v integerValue]:d; }
 static double cfgDbl(NSString *k, double d) { id v=[UD() objectForKey:k]; return v?[v doubleValue]:d; }
 
-// ============ 工具 ============
+// ============ 数值读取（多候选字段） ============
 static double numVal(id obj, NSString *key) {
     if (!obj || !key) return 0;
     @try {
-        SEL sel = NSSelectorFromString(key);
-        if ([obj respondsToSelector:sel]) {
+        if ([obj respondsToSelector:NSSelectorFromString(key)]) {
             id v = [obj valueForKey:key];
             if (v) return [v doubleValue];
         }
@@ -45,148 +34,121 @@ static double numVal(id obj, NSString *key) {
     return 0;
 }
 
-// ============ 全局状态 ============
-static Class g_vcClass = NULL;
-static IMP   orig_orders = NULL;
-static id    g_orderVC = nil;
+// 单价（配送费/收入）
+static double zs_priceOf(id item) {
+    if (!item) return 0;
+    NSArray *keys = @[@"fee", @"rewardIncomeStr", @"activityIncomeTotal",
+                      @"actualPayAmount", @"actualChargeAmount", @"price",
+                      @"deliveryFee", @"amount", @"orderIncomeInfo"];
+    for (NSString *k in keys) { double d = numVal(item, k); if (d > 0) return d; }
+    return 0;
+}
+
+// 距离（公里）
+static double zs_distanceOf(id item) {
+    if (!item) return 0;
+    NSArray *keys = @[@"deliverDistance", @"deliveryDistance", @"businessDistance",
+                      @"customDistance", @"distance"];
+    for (NSString *k in keys) { double d = numVal(item, k); if (d > 0) return d; }
+    return 0;
+}
+
+static NSComparisonResult zs_priceSort(id a, id b) {
+    double pa = zs_priceOf(a), pb = zs_priceOf(b);
+    if (pa > pb) return NSOrderedAscending;   // 高价在前
+    if (pa < pb) return NSOrderedDescending;
+    return NSOrderedSame;
+}
+
+// ============ 自动抢单触发 ============
+static void zs_tryGrab(id item) {
+    Class c = NSClassFromString(@"BMPWaybillParticipantGrabOperation");
+    if (!c) return;
+    id op = [[c alloc] init];
+    if (!op) return;
+    SEL sel = NSSelectorFromString(@"participantGrabWaybill:sourceType:succeed:failed:");
+    if (![op respondsToSelector:sel]) return;
+    @try {
+        ((void(*)(id, SEL, id, long, id, id))objc_msgSend)(op, sel, item, 0, nil, nil);
+    } @catch (NSException *e) {}
+}
+
 static NSMutableSet *tried = nil;
+static id g_adapter = nil;
 
-// ============ 排序：单价从高到低 ============
-static NSArray *sortedOrders(NSArray *orig) {
-    if (!orig) return nil;
-    if (!cfgBool(kSort, YES)) return orig;
-    return [orig sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
-        double pa = numVal(a, SEL_PRICE);
-        double pb = numVal(b, SEL_PRICE);
-        if (pa > pb) return NSOrderedAscending;
-        if (pa < pb) return NSOrderedDescending;
-        return NSOrderedSame;
-    }];
-}
+// ============ 排序 Hook ============
+%hook BMCSTaskMapAdapter
 
-// ============ 抢单触发（多候选 selector） ============
-static void tryGrabOnOrder(id order) {
-    NSArray *sels = @[@"grab", @"grabOrder", @"grabOrder:", @"receiveOrder:",
-                      @"acceptOrder:", @"rushOrder:", @"takeOrder:", @"grab:"];
-    for (NSString *s in sels) {
-        SEL sel = NSSelectorFromString(s);
-        if ([order respondsToSelector:sel]) {
-            if ([s hasSuffix:@":"]) ((void(*)(id,SEL,id))objc_msgSend)(order, sel, nil);
-            else                    ((void(*)(id,SEL))objc_msgSend)(order, sel);
-            return;
-        }
+- (NSMutableArray *)dispatchOrderList {
+    NSMutableArray *arr = %orig;
+    if (self) g_adapter = self;
+    if (arr && [arr isKindOfClass:[NSMutableArray class]] && cfgBool(kSort, YES)) {
+        [arr sortUsingComparator:^NSComparisonResult(id a, id b){ return zs_priceSort(a, b); }];
     }
-}
-static void tryGrabOnVC(id vc, id order) {
-    NSArray *sels = @[@"grabOrder:", @"receiveOrder:", @"acceptOrder:",
-                      @"grab:", @"rushOrder:", @"takeOrder:"];
-    for (NSString *s in sels) {
-        SEL sel = NSSelectorFromString(s);
-        if ([vc respondsToSelector:sel]) {
-            ((void(*)(id,SEL,id))objc_msgSend)(vc, sel, order);
-            return;
-        }
-    }
+    return arr;
 }
 
-// ============ 自动抢单扫描 ============
-static void autoGrabScan(void) {
-    if (!g_orderVC || !cfgBool(kEnabled, YES) || !orig_orders) return;
-    id orders = ((id(*)(id,SEL))orig_orders)(g_orderVC, NSSelectorFromString(SEL_ORDERS));
-    if (![orders isKindOfClass:[NSArray class]]) return;
-    NSInteger minP = cfgInt(kMinPrice, 8);
-    double maxD = cfgDbl(kMaxDist, 5.0);
-    for (id o in orders) {
-        NSString *key = [NSString stringWithFormat:@"%p", o];
-        if ([tried containsObject:key]) continue;
-        double price = numVal(o, SEL_PRICE);
-        double dist  = numVal(o, SEL_DIST);
-        if (price >= minP && dist <= maxD) {
-            [tried addObject:key];
-            tryGrabOnOrder(o);
-            tryGrabOnVC(g_orderVC, o);
-        }
+- (void)buildDispatchWaybillSectionsWithWaybillList:(id)list {
+    if (list && [list isKindOfClass:[NSMutableArray class]] && cfgBool(kSort, YES)) {
+        [(NSMutableArray *)list sortUsingComparator:^NSComparisonResult(id a, id b){ return zs_priceSort(a, b); }];
     }
+    %orig;
 }
 
-// ============ 定时器 ============
+%end
+
+// ============ 自动抢单定时器 ============
 @interface ZSTimer : NSObject @end
 @implementation ZSTimer
-- (void)tick { autoGrabScan(); }
-@end
-
-// ============ orders getter 新实现 ============
-static id new_orders(id self, SEL _cmd) {
-    id orig = orig_orders ? ((id(*)(id,SEL))orig_orders)(self, _cmd) : nil;
-    if (self) g_orderVC = self;
-    return sortedOrders(orig);
-}
-
-// ============ 安装 Hook ============
-static void hookAll(void) {
-    if (!g_vcClass) g_vcClass = NSClassFromString(CLS_ORDER_VC);
-    if (g_vcClass && !orig_orders) {
-        Method m = class_getInstanceMethod(g_vcClass, NSSelectorFromString(SEL_ORDERS));
-        if (m) {
-            orig_orders = method_getImplementation(m);
-            method_setImplementation(m, (IMP)new_orders);
+- (void)tick {
+    if (!g_adapter || !cfgBool(kEnabled, YES)) return;
+    NSInteger minP = cfgInt(kMinPrice, 8);
+    double maxD = cfgDbl(kMaxDist, 5.0);
+    NSArray *list = nil;
+    @try { list = [g_adapter valueForKey:@"dispatchOrderList"]; } @catch (NSException *e) {}
+    if (![list isKindOfClass:[NSArray class]]) return;
+    for (id o in list) {
+        NSString *key = [NSString stringWithFormat:@"%p", o];
+        if ([tried containsObject:key]) continue;
+        double p = zs_priceOf(o), d = zs_distanceOf(o);
+        if (p >= minP && d <= maxD) {
+            [tried addObject:key];
+            zs_tryGrab(o);
         }
     }
 }
+@end
 
-// ============ 类名扫描（小白找符号用） ============
-static void dumpMethodsBoth(NSMutableString *out, Class cls) {
-    unsigned int n = 0;
-    Method *ms = class_copyMethodList(cls, &n);
-    [out appendString:@"  -- 实例方法 --\n"];
-    for (unsigned int i = 0; i < n; i++) [out appendFormat:@"  %@\n", NSStringFromSelector(method_getName(ms[i]))];
-    free(ms);
-    Class mc = object_getClass(cls);
-    n = 0;
-    ms = class_copyMethodList(mc, &n);
-    [out appendString:@"  -- 类方法 --\n"];
-    for (unsigned int i = 0; i < n; i++) [out appendFormat:@"  + %@\n", NSStringFromSelector(method_getName(ms[i]))];
-    free(ms);
-}
-
-static void dumpAllProps(NSMutableString *out, Class cls) {
-    unsigned int n = 0;
-    objc_property_t *ps = class_copyPropertyList(cls, &n);
-    for (unsigned int i = 0; i < n; i++) [out appendFormat:@"  %@ : %s\n",
-        [NSString stringWithUTF8String:property_getName(ps[i])], property_getAttributes(ps[i])];
-    free(ps);
-}
-
-static NSString *scanReport(UIViewController *hallVC) {
-    NSMutableString *out = [NSMutableString string];
-    NSArray *targets = @[@"BMPWaybillItem", @"BMCSTaskMapAdapter",
-                         @"BMPCellViewModel", @"BMPWaybillParticipantGrabOperation"];
-    for (NSString *tn in targets) {
-        Class c = NSClassFromString(tn);
-        if (!c) { [out appendFormat:@"\n==== %@ (不存在) ====\n", tn]; continue; }
-        [out appendFormat:@"\n==== %@ ====\n", tn];
-        dumpMethodsBoth(out, c);
-        [out appendString:@"-- 属性 --\n"];
-        dumpAllProps(out, c);
+// ============ 当前订单 dump（验证排序用） ============
+static NSString *zs_dumpOrders(void) {
+    NSMutableString *s = [NSMutableString string];
+    if (!g_adapter) { return @"暂无订单数据（请先进入抢单大厅）"; }
+    NSArray *list = nil;
+    @try { list = [g_adapter valueForKey:@"dispatchOrderList"]; } @catch (NSException *e) {}
+    if (![list isKindOfClass:[NSArray class]]) return @"拿不到 dispatchOrderList";
+    [s appendFormat:@"共 %lu 单（按显示顺序）:\n\n", (unsigned long)list.count];
+    int i = 0;
+    for (id o in list) {
+        double p = zs_priceOf(o), d = zs_distanceOf(o);
+        [s appendFormat:@"%d. 单价 %.2f 元  距离 %.2f km\n", ++i, p, d];
     }
-    return out;
+    return s;
 }
 
-// ============ 扫描结果展示页 ============
+// ============ 展示页 ============
 @interface ZSReportVC : UIViewController
 @property (nonatomic, copy) NSString *text;
 @end
 @implementation ZSReportVC
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"扫描结果（已自动复制）";
+    self.title = @"当前订单";
     UITextView *tv = [[UITextView alloc] initWithFrame:self.view.bounds];
     tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     tv.text = self.text;
-    tv.font = [UIFont systemFontOfSize:12];
+    tv.font = [UIFont systemFontOfSize:14];
     tv.editable = NO;
     [self.view addSubview:tv];
-    [UIPasteboard generalPasteboard].string = self.text;
 }
 @end
 
@@ -201,17 +163,16 @@ static NSString *scanReport(UIViewController *hallVC) {
     [super viewDidLoad];
     self.title = @"抢单助手设置";
     self.navigationItem.leftBarButtonItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"扫描类名" style:UIBarButtonItemStylePlain
-                                        target:self action:@selector(scan)];
+        [[UIBarButtonItem alloc] initWithTitle:@"查看订单" style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(showOrders)];
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemSave
                                                       target:self action:@selector(save)];
 }
 
-- (void)scan {
-    UIViewController *hall = self.navigationController.presentingViewController;
+- (void)showOrders {
     ZSReportVC *r = [ZSReportVC new];
-    r.text = scanReport(hall);
+    r.text = zs_dumpOrders();
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:r];
     [self presentViewController:nav animated:YES completion:nil];
 }
@@ -226,16 +187,15 @@ static NSString *scanReport(UIViewController *hallVC) {
         c.selectionStyle = UITableViewCellSelectionStyleNone;
     }
     c.accessoryView = nil; c.textLabel.text = nil; c.detailTextLabel.text = nil;
-
     switch (ip.row) {
         case 0:
-            c.textLabel.text = @"开启自动抢单";
-            if (!_swEnabled) { _swEnabled = [UISwitch new]; _swEnabled.on = cfgBool(kEnabled, YES); }
-            c.accessoryView = _swEnabled; break;
-        case 1:
             c.textLabel.text = @"按单价从高到低排序";
             if (!_swSort) { _swSort = [UISwitch new]; _swSort.on = cfgBool(kSort, YES); }
             c.accessoryView = _swSort; break;
+        case 1:
+            c.textLabel.text = @"开启自动抢单";
+            if (!_swEnabled) { _swEnabled = [UISwitch new]; _swEnabled.on = cfgBool(kEnabled, YES); }
+            c.accessoryView = _swEnabled; break;
         case 2:
             c.textLabel.text = @"最低单价（元）";
             if (!_tfPrice) {
@@ -262,10 +222,10 @@ static NSString *scanReport(UIViewController *hallVC) {
 }
 
 - (void)save {
+    [UD() setBool:_swSort.on    forKey:kSort];
     [UD() setBool:_swEnabled.on forKey:kEnabled];
-    [UD() setBool:_swSort.on forKey:kSort];
     [UD() setInteger:[[_tfPrice text] integerValue] forKey:kMinPrice];
-    [UD() setDouble:[[_tfDist text] doubleValue] forKey:kMaxDist];
+    [UD() setDouble:[[_tfDist text] doubleValue]     forKey:kMaxDist];
     [UD() synchronize];
     [self dismissViewControllerAnimated:YES completion:nil];
 }
@@ -323,12 +283,11 @@ static void zs_init(void) {
         tried = [NSMutableSet set];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            hookAll();
             [ZSOverlay install];
         });
         static ZSTimer *timer = nil;
         timer = [ZSTimer new];
-        [NSTimer scheduledTimerWithTimeInterval:0.5 target:timer
+        [NSTimer scheduledTimerWithTimeInterval:0.8 target:timer
                                        selector:@selector(tick) userInfo:nil repeats:YES];
     }
 }
