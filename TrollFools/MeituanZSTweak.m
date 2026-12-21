@@ -96,6 +96,13 @@ static void new_buildSections(id self, SEL _cmd, id list) {
     if (orig_buildSections) ((void(*)(id,SEL,id))orig_buildSections)(self, _cmd, list);
 }
 
+static IMP orig_cellCount = NULL;
+static NSInteger new_cellCount(id self, SEL _cmd, NSInteger section) {
+    if (self) g_adapter = self;
+    if (orig_cellCount) return ((NSInteger(*)(id,SEL,NSInteger))orig_cellCount)(self, _cmd, section);
+    return 0;
+}
+
 static void zs_hookAll(void) {
     Class c = NSClassFromString(@"BMCSTaskMapAdapter");
     if (!c) return;
@@ -108,6 +115,11 @@ static void zs_hookAll(void) {
         Method m = class_getInstanceMethod(c, NSSelectorFromString(@"buildDispatchWaybillSectionsWithWaybillList:"));
         if (m) { orig_buildSections = method_getImplementation(m);
                  method_setImplementation(m, (IMP)new_buildSections); }
+    }
+    if (!orig_cellCount) {
+        Method m = class_getInstanceMethod(c, NSSelectorFromString(@"dispatchWaybillCellCountInSection:"));
+        if (m) { orig_cellCount = method_getImplementation(m);
+                 method_setImplementation(m, (IMP)new_cellCount); }
     }
 }
 
@@ -272,26 +284,23 @@ static UIWindow *g_win = nil;
 + (void)install {
     dispatch_async(dispatch_get_main_queue(), ^{
         CGRect sb = [UIScreen mainScreen].bounds;
-        g_win = [[UIWindow alloc] initWithFrame:sb];
+        CGRect btnFrame = CGRectMake(sb.size.width - 58, 140, 46, 46);
+        g_win = [[UIWindow alloc] initWithFrame:btnFrame];
         g_win.windowLevel = UIWindowLevelAlert + 100;
         g_win.backgroundColor = [UIColor clearColor];
-
-        ZSPassthroughView *pv = [[ZSPassthroughView alloc] initWithFrame:sb];
-        pv.backgroundColor = [UIColor clearColor];
-        UIViewController *vc = [[UIViewController alloc] init];
-        vc.view = pv;
-        g_win.rootViewController = vc;
+        g_win.rootViewController = [[UIViewController alloc] init];
+        g_win.rootViewController.view.backgroundColor = [UIColor clearColor];
         g_win.hidden = NO;
 
         UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-        b.frame = CGRectMake(sb.size.width - 58, 140, 46, 46);
+        b.frame = g_win.bounds;
         b.layer.cornerRadius = 23;
         b.backgroundColor = [UIColor colorWithRed:1.0 green:0.72 blue:0.0 alpha:0.92];
         [b setTitle:@"⚙" forState:UIControlStateNormal];
         [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         b.titleLabel.font = [UIFont systemFontOfSize:22];
         [b addTarget:self action:@selector(open) forControlEvents:UIControlEventTouchUpInside];
-        [pv addSubview:b];
+        [g_win.rootViewController.view addSubview:b];
     });
 }
 
