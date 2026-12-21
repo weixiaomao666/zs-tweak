@@ -76,31 +76,46 @@ static void zs_tryGrab(id item) {
 static NSMutableSet *tried = nil;
 static id g_adapter = nil;
 
-// ============ 排序 Hook ============
-%hook BMCSTaskMapAdapter
+// ============ 排序 Hook（手动 runtime swizzling） ============
+static IMP orig_dispatchOrderList = NULL;
+static IMP orig_buildSections = NULL;
 
-- (NSMutableArray *)dispatchOrderList {
-    NSMutableArray *arr = %orig;
+static id new_dispatchOrderList(id self, SEL _cmd) {
+    id arr = orig_dispatchOrderList ? ((id(*)(id,SEL))orig_dispatchOrderList)(self, _cmd) : nil;
     if (self) g_adapter = self;
     if (arr && [arr isKindOfClass:[NSMutableArray class]] && cfgBool(kSort, YES)) {
-        [arr sortUsingComparator:^NSComparisonResult(id a, id b){ return zs_priceSort(a, b); }];
+        [(NSMutableArray *)arr sortUsingComparator:^NSComparisonResult(id a, id b){ return zs_priceSort(a, b); }];
     }
     return arr;
 }
 
-- (void)buildDispatchWaybillSectionsWithWaybillList:(id)list {
+static void new_buildSections(id self, SEL _cmd, id list) {
     if (list && [list isKindOfClass:[NSMutableArray class]] && cfgBool(kSort, YES)) {
         [(NSMutableArray *)list sortUsingComparator:^NSComparisonResult(id a, id b){ return zs_priceSort(a, b); }];
     }
-    %orig;
+    if (orig_buildSections) ((void(*)(id,SEL,id))orig_buildSections)(self, _cmd, list);
 }
 
-%end
+static void zs_hookAll(void) {
+    Class c = NSClassFromString(@"BMCSTaskMapAdapter");
+    if (!c) return;
+    if (!orig_dispatchOrderList) {
+        Method m = class_getInstanceMethod(c, NSSelectorFromString(@"dispatchOrderList"));
+        if (m) { orig_dispatchOrderList = method_getImplementation(m);
+                 method_setImplementation(m, (IMP)new_dispatchOrderList); }
+    }
+    if (!orig_buildSections) {
+        Method m = class_getInstanceMethod(c, NSSelectorFromString(@"buildDispatchWaybillSectionsWithWaybillList:"));
+        if (m) { orig_buildSections = method_getImplementation(m);
+                 method_setImplementation(m, (IMP)new_buildSections); }
+    }
+}
 
 // ============ 自动抢单定时器 ============
 @interface ZSTimer : NSObject @end
 @implementation ZSTimer
 - (void)tick {
+    zs_hookAll();
     if (!g_adapter || !cfgBool(kEnabled, YES)) return;
     NSInteger minP = cfgInt(kMinPrice, 8);
     double maxD = cfgDbl(kMaxDist, 5.0);
@@ -283,6 +298,7 @@ static void zs_init(void) {
         tried = [NSMutableSet set];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
+            zs_hookAll();
             [ZSOverlay install];
         });
         static ZSTimer *timer = nil;
