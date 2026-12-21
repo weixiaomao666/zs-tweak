@@ -135,53 +135,100 @@ static void hookAll(void) {
 }
 
 // ============ 类名扫描（小白找符号用） ============
-static NSArray *ownMethods(Class cls) {
-    NSMutableArray *arr = [NSMutableArray array];
+static NSString *dumpMethods(Class cls) {
+    NSMutableString *s = [NSMutableString string];
     unsigned int n = 0;
     Method *ms = class_copyMethodList(cls, &n);
-    for (unsigned int i = 0; i < n; i++) [arr addObject:NSStringFromSelector(method_getName(ms[i]))];
+    for (unsigned int i = 0; i < n; i++) [s appendFormat:@"  %@\n", NSStringFromSelector(method_getName(ms[i]))];
     free(ms);
-    return arr;
+    return s.length ? s : @"  (无)\n";
 }
 
-static NSString *scanReport(void) {
-    NSMutableString *out = [NSMutableString string];
-    // 1) 当前最上层 VC
-    UIViewController *top = nil;
-    @try {
-        UIViewController *r = [UIApplication sharedApplication].keyWindow.rootViewController;
-        while (r.presentedViewController) r = r.presentedViewController;
-        if ([r isKindOfClass:[UINavigationController class]]) r = [(UINavigationController *)r visibleViewController];
-        top = r;
-    } @catch (NSException *e) {}
-
-    [out appendString:@"======== 当前界面 VC ========\n"];
-    [out appendFormat:@"%@\n", top ? NSStringFromClass([top class]) : @"(未知)"];
-    if (top) {
-        NSArray *ms = ownMethods([top class]);
-        [out appendFormat:@"(方法 %lu 个)\n", (unsigned long)ms.count];
-        for (NSString *m in ms) [out appendFormat:@"  %@\n", m];
-    }
-    [out appendString:@"\n======== 疑似相关类 ========\n"];
-
-    NSArray *kw = @[@"order",@"Order",@"grab",@"Grab",@"hall",@"Hall",@"list",@"List",
-                    @"price",@"Price",@"distance",@"Distance",@"rush",@"Rush",@"take",
-                    @"Take",@"receive",@"Receive",@"deliver",@"Deliver"];
+static NSString *dumpProps(Class cls) {
+    NSMutableString *s = [NSMutableString string];
     unsigned int n = 0;
-    Class *classes = objc_copyClassList(&n);
-    int cnt = 0;
-    for (unsigned int i = 0; i < n && cnt < 400; i++) {
-        const char *cn = class_getName(classes[i]);
-        if (!cn) continue;
-        NSString *name = [NSString stringWithUTF8String:cn];
-        BOOL hit = NO;
-        for (NSString *k in kw) if ([name rangeOfString:k].location != NSNotFound) { hit = YES; break; }
-        if (!hit) continue;
-        [out appendFormat:@"%@\n", name];
-        cnt++;
+    objc_property_t *ps = class_copyPropertyList(cls, &n);
+    for (unsigned int i = 0; i < n; i++) [s appendFormat:@"  @property %s\n", property_getAttributes(ps[i])];
+    free(ps);
+    return s.length ? s : @"  (无)\n";
+}
+
+static NSString *dumpIvars(Class cls) {
+    NSMutableString *s = [NSMutableString string];
+    unsigned int n = 0;
+    Ivar *iv = class_copyIvarList(cls, &n);
+    for (unsigned int i = 0; i < n; i++) [s appendFormat:@"  %s %s\n", ivar_getTypeEncoding(iv[i]), ivar_getName(iv[i])];
+    free(iv);
+    return s.length ? s : @"  (无)\n";
+}
+
+static UIViewController *drillDown(UIViewController *v) {
+    while (v) {
+        if ([v isKindOfClass:[UINavigationController class]]) {
+            v = [(UINavigationController *)v visibleViewController];
+        } else if ([v isKindOfClass:[UITabBarController class]]) {
+            v = [(UITabBarController *)v selectedViewController];
+        } else {
+            break;
+        }
     }
-    free(classes);
-    if (cnt == 0) [out appendString:@"(没匹配到，先进入抢单大厅再扫一次)\n"];
+    return v;
+}
+
+static void collectListViews(UIView *v, NSMutableArray *out) {
+    if (!v || out.count > 30) return;
+    if ([v isKindOfClass:[UITableView class]] || [v isKindOfClass:[UICollectionView class]]) [out addObject:v];
+    for (UIView *sub in v.subviews) collectListViews(sub, out);
+}
+
+static void dumpTexts(UIView *v, NSMutableString *out, int depth) {
+    if (!v || depth > 3) return;
+    if ([v isKindOfClass:[UILabel class]]) {
+        NSString *t = [(UILabel *)v text];
+        if (t.length) [out appendFormat:@"  [%d] %@\n", depth, t];
+    }
+    for (UIView *sub in v.subviews) dumpTexts(sub, out, depth + 1);
+}
+
+static NSString *scanReport(UIViewController *hallVC) {
+    NSMutableString *out = [NSMutableString string];
+    hallVC = drillDown(hallVC);
+    if (!hallVC) {
+        [out appendString:@"!! 没找到抢单大厅 VC。\n请先【进入抢单大厅页面】，再点 ⚙ → 扫描类名。\n"];
+        return out;
+    }
+    [out appendFormat:@"==== 抢单大厅 VC ====\n%@  (父类: %@)\n",
+        NSStringFromClass([hallVC class]), NSStringFromClass([hallVC superclass])];
+    [out appendString:@"\n--- 方法 ---\n"];
+    [out appendString:dumpMethods([hallVC class])];
+    [out appendString:@"\n--- 属性 ---\n"];
+    [out appendString:dumpProps([hallVC class])];
+    [out appendString:@"\n--- 成员变量 ---\n"];
+    [out appendString:dumpIvars([hallVC class])];
+
+    NSMutableArray *lists = [NSMutableArray array];
+    collectListViews(hallVC.view, lists);
+    [out appendFormat:@"\n==== 列表视图 %lu 个 ====\n", (unsigned long)lists.count];
+    for (UIView *lv in lists) {
+        [out appendFormat:@"\n>>> %@\n", NSStringFromClass([lv class])];
+        id ds = nil;
+        @try { ds = [lv valueForKey:@"dataSource"]; } @catch (NSException *e) {}
+        if (ds) {
+            [out appendFormat:@"dataSource 类: %@\n", NSStringFromClass([ds class])];
+            [out appendString:dumpMethods([ds class])];
+        }
+        if ([lv isKindOfClass:[UITableView class]]) {
+            UITableView *tv = (UITableView *)lv;
+            [out appendFormat:@"第0组行数: %ld\n", (long)[tv numberOfRowsInSection:0]];
+            UITableViewCell *cell = [tv cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+            if (cell) {
+                [out appendFormat:@"cell 类: %@\n", NSStringFromClass([cell class])];
+                [out appendString:@"cell 上的文本:\n"];
+                dumpTexts(cell.contentView, out, 0);
+            }
+            break;
+        }
+    }
     return out;
 }
 
@@ -222,8 +269,9 @@ static NSString *scanReport(void) {
 }
 
 - (void)scan {
+    UIViewController *hall = self.navigationController.presentingViewController;
     ZSReportVC *r = [ZSReportVC new];
-    r.text = scanReport();
+    r.text = scanReport(hall);
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:r];
     [self presentViewController:nav animated:YES completion:nil];
 }
