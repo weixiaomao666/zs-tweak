@@ -272,11 +272,22 @@ static NSString *zs_dumpOrders(void) {
 static UIWindow *g_win = nil;
 
 @implementation ZSOverlay
++ (UIWindow *)appWindow {
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (w != g_win && !w.hidden && w.windowLevel == UIWindowLevelNormal) {
+            return w;
+        }
+    }
+    return [UIApplication sharedApplication].keyWindow;
+}
+
 + (UIViewController *)topVC {
     @try {
-        UIViewController *top = [UIApplication sharedApplication].keyWindow.rootViewController;
+        UIWindow *win = [self appWindow];
+        UIViewController *top = win.rootViewController;
         while (top.presentedViewController) top = top.presentedViewController;
         if ([top isKindOfClass:[UINavigationController class]]) top = [(UINavigationController *)top visibleViewController];
+        if ([top isKindOfClass:[UITabBarController class]]) top = [(UITabBarController *)top selectedViewController];
         return top;
     } @catch (NSException *e) { return nil; }
 }
