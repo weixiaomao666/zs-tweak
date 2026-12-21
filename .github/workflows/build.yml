@@ -1,25 +1,36 @@
 name: Build MeituanZSTweak dylib
-
 on:
   workflow_dispatch: {}
-  push:
-    paths:
-      - 'TrollFools/MeituanZSTweak.m'
-
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compile dylib (arm64)
+      - name: Install toolchain
         run: |
-          cd TrollFools
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          clang -dynamiclib -arch arm64 -mios-version-min=14.0 -isysroot "$SDK" \
-            -fobjc-arc -framework UIKit -framework Foundation \
-            -o MeituanZSTweak.dylib MeituanZSTweak.m
-          ls -lh MeituanZSTweak.dylib
+          sudo apt-get update -y
+          sudo apt-get install -y clang lld unzip curl
+
+      - name: Download iOS SDK
+        run: |
+          curl -L --retry 3 -o /tmp/sdk.zip "https://github.com/xybp888/iOS-SDKs/releases/download/iOS18.6-SDKs/iPhoneOS18.6.sdk.zip"
+          cd /tmp && unzip -q sdk.zip
+          SDK=$(ls -d /tmp/iPhoneOS*.sdk | head -1)
+          echo "SDK=$SDK"
+          ls "$SDK/usr/lib" | head -20
+
+      - name: Compile dylib
+        run: |
+          SDK=$(ls -d /tmp/iPhoneOS*.sdk | head -1)
+          clang -dynamiclib -target arm64-apple-ios -mios-version-min=14.0 \
+            -isysroot "$SDK" \
+            -fobjc-arc \
+            -fuse-ld=lld \
+            -framework UIKit -framework Foundation \
+            -Wl,-undefined,dynamic_lookup \
+            -o TrollFools/MeituanZSTweak.dylib TrollFools/MeituanZSTweak.m
+          ls -lh TrollFools/MeituanZSTweak.dylib
 
       - name: Upload dylib
         uses: actions/upload-artifact@v4
