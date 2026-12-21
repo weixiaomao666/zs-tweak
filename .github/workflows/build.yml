@@ -1,0 +1,28 @@
+name: Build MeituanZSTweak dylib
+
+on:
+  workflow_dispatch: {}
+  push:
+    paths:
+      - 'TrollFools/MeituanZSTweak.m'
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile dylib (arm64)
+        run: |
+          cd TrollFools
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          clang -dynamiclib -arch arm64 -mios-version-min=14.0 -isysroot "$SDK" \
+            -fobjc-arc -framework UIKit -framework Foundation \
+            -o MeituanZSTweak.dylib MeituanZSTweak.m
+          ls -lh MeituanZSTweak.dylib
+
+      - name: Upload dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeituanZSTweak
+          path: TrollFools/MeituanZSTweak.dylib
