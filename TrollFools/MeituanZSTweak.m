@@ -135,31 +135,54 @@ static void hookAll(void) {
 }
 
 // ============ 类名扫描（小白找符号用） ============
+static BOOL zs_relevant(NSString *s) {
+    NSString *l = [s lowercaseString];
+    NSArray *kw = @[@"order",@"task",@"grab",@"hall",@"list",@"price",@"distance",
+                    @"waybill",@"deliver",@"take",@"receive",@"accept",@"dispatch",
+                    @"bill",@"package",@"rush",@"fee",@"item",@"cell",@"data",@"model",
+                    @"source",@"load",@"refresh",@"info",@"viewmodel",@"vo",@"amount",
+                    @"money",@"reward",@"km",@"pickup",@"dropoff",@"address",@"rob"];
+    for (NSString *k in kw) if ([l containsString:k]) return YES;
+    return NO;
+}
+
 static NSString *dumpMethods(Class cls) {
     NSMutableString *s = [NSMutableString string];
     unsigned int n = 0;
     Method *ms = class_copyMethodList(cls, &n);
-    for (unsigned int i = 0; i < n; i++) [s appendFormat:@"  %@\n", NSStringFromSelector(method_getName(ms[i]))];
+    int cnt = 0;
+    for (unsigned int i = 0; i < n && cnt < 80; i++) {
+        NSString *sel = NSStringFromSelector(method_getName(ms[i]));
+        if (zs_relevant(sel)) { [s appendFormat:@"  %@\n", sel]; cnt++; }
+    }
     free(ms);
-    return s.length ? s : @"  (无)\n";
+    return s.length ? s : @"  (无相关)\n";
 }
 
 static NSString *dumpProps(Class cls) {
     NSMutableString *s = [NSMutableString string];
     unsigned int n = 0;
     objc_property_t *ps = class_copyPropertyList(cls, &n);
-    for (unsigned int i = 0; i < n; i++) [s appendFormat:@"  @property %s\n", property_getAttributes(ps[i])];
+    int cnt = 0;
+    for (unsigned int i = 0; i < n && cnt < 80; i++) {
+        NSString *name = [NSString stringWithUTF8String:property_getName(ps[i])];
+        if (zs_relevant(name)) { [s appendFormat:@"  %@ : %s\n", name, property_getAttributes(ps[i])]; cnt++; }
+    }
     free(ps);
-    return s.length ? s : @"  (无)\n";
+    return s.length ? s : @"  (无相关)\n";
 }
 
 static NSString *dumpIvars(Class cls) {
     NSMutableString *s = [NSMutableString string];
     unsigned int n = 0;
     Ivar *iv = class_copyIvarList(cls, &n);
-    for (unsigned int i = 0; i < n; i++) [s appendFormat:@"  %s %s\n", ivar_getTypeEncoding(iv[i]), ivar_getName(iv[i])];
+    int cnt = 0;
+    for (unsigned int i = 0; i < n && cnt < 80; i++) {
+        NSString *name = [NSString stringWithUTF8String:ivar_getName(iv[i])];
+        if (zs_relevant(name)) { [s appendFormat:@"  %s %s\n", ivar_getTypeEncoding(iv[i]), ivar_getName(iv[i])]; cnt++; }
+    }
     free(iv);
-    return s.length ? s : @"  (无)\n";
+    return s.length ? s : @"  (无相关)\n";
 }
 
 static UIViewController *drillDown(UIViewController *v) {
@@ -181,13 +204,13 @@ static void collectListViews(UIView *v, NSMutableArray *out) {
     for (UIView *sub in v.subviews) collectListViews(sub, out);
 }
 
-static void dumpTexts(UIView *v, NSMutableString *out, int depth) {
-    if (!v || depth > 3) return;
-    if ([v isKindOfClass:[UILabel class]]) {
-        NSString *t = [(UILabel *)v text];
-        if (t.length) [out appendFormat:@"  [%d] %@\n", depth, t];
-    }
-    for (UIView *sub in v.subviews) dumpTexts(sub, out, depth + 1);
+static void dumpSubviews(UIView *v, NSMutableString *out, int depth) {
+    if (!v || depth > 5) return;
+    [out appendFormat:@"  [%d] %@", depth, NSStringFromClass([v class])];
+    if ([v isKindOfClass:[UILabel class]]) [out appendFormat:@"  text=\"%@\"", [(UILabel *)v text]];
+    else if ([v isKindOfClass:[UIButton class]]) [out appendFormat:@"  title=\"%@\"", [[(UIButton *)v titleLabel] text]];
+    [out appendString:@"\n"];
+    for (UIView *sub in v.subviews) dumpSubviews(sub, out, depth + 1);
 }
 
 static NSString *scanReport(UIViewController *hallVC) {
@@ -199,11 +222,11 @@ static NSString *scanReport(UIViewController *hallVC) {
     }
     [out appendFormat:@"==== 抢单大厅 VC ====\n%@  (父类: %@)\n",
         NSStringFromClass([hallVC class]), NSStringFromClass([hallVC superclass])];
-    [out appendString:@"\n--- 方法 ---\n"];
+    [out appendString:@"\n--- 相关方法 ---\n"];
     [out appendString:dumpMethods([hallVC class])];
-    [out appendString:@"\n--- 属性 ---\n"];
+    [out appendString:@"\n--- 相关属性 ---\n"];
     [out appendString:dumpProps([hallVC class])];
-    [out appendString:@"\n--- 成员变量 ---\n"];
+    [out appendString:@"\n--- 相关成员变量 ---\n"];
     [out appendString:dumpIvars([hallVC class])];
 
     NSMutableArray *lists = [NSMutableArray array];
@@ -223,8 +246,8 @@ static NSString *scanReport(UIViewController *hallVC) {
             UITableViewCell *cell = [tv cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
             if (cell) {
                 [out appendFormat:@"cell 类: %@\n", NSStringFromClass([cell class])];
-                [out appendString:@"cell 上的文本:\n"];
-                dumpTexts(cell.contentView, out, 0);
+                [out appendString:@"cell 结构(类+文字):\n"];
+                dumpSubviews(cell.contentView, out, 0);
             }
             break;
         }
