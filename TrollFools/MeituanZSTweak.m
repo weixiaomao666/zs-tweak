@@ -135,123 +135,66 @@ static void hookAll(void) {
 }
 
 // ============ 类名扫描（小白找符号用） ============
-static BOOL zs_relevant(NSString *s) {
-    NSString *l = [s lowercaseString];
-    NSArray *kw = @[@"order",@"task",@"grab",@"hall",@"list",@"price",@"distance",
-                    @"waybill",@"deliver",@"take",@"receive",@"accept",@"dispatch",
-                    @"bill",@"package",@"rush",@"fee",@"item",@"cell",@"data",@"model",
-                    @"source",@"load",@"refresh",@"info",@"viewmodel",@"vo",@"amount",
-                    @"money",@"reward",@"km",@"pickup",@"dropoff",@"address",@"rob"];
+static BOOL zs_classHit(NSString *name) {
+    NSString *l = [name lowercaseString];
+    NSArray *kw = @[@"task",@"grab",@"rob",@"rush",@"hall",@"waybill",@"snatch",
+                    @"order",@"deliver",@"dispatch",@"receive"];
     for (NSString *k in kw) if ([l containsString:k]) return YES;
     return NO;
 }
 
-static NSString *dumpMethods(Class cls) {
-    NSMutableString *s = [NSMutableString string];
-    unsigned int n = 0;
-    Method *ms = class_copyMethodList(cls, &n);
-    int cnt = 0;
-    for (unsigned int i = 0; i < n && cnt < 80; i++) {
-        NSString *sel = NSStringFromSelector(method_getName(ms[i]));
-        if (zs_relevant(sel)) { [s appendFormat:@"  %@\n", sel]; cnt++; }
-    }
-    free(ms);
-    return s.length ? s : @"  (无相关)\n";
+static BOOL zs_noise(NSString *name) {
+    NSArray *p = @[@"Swift",@"_Tt",@"Foundation",@"CoreMIDI",@"JetEngine",@"Network",
+                   @"UIKit",@"NS",@"CA",@"Metal",@"Core",@"CF",@"WebKit",@"Quartz",
+                   @"WX",@"WK",@"RNSVG",@"RCT",@"GDT",@"BU",@"CSJ",@"CT",@"AMS",
+                   @"UIView",@"UIScroll",@"UIButton",@"UIImage",@"UILabel"];
+    for (NSString *k in p) if ([name hasPrefix:k]) return YES;
+    return NO;
 }
 
-static NSString *dumpProps(Class cls) {
-    NSMutableString *s = [NSMutableString string];
-    unsigned int n = 0;
-    objc_property_t *ps = class_copyPropertyList(cls, &n);
-    int cnt = 0;
-    for (unsigned int i = 0; i < n && cnt < 80; i++) {
-        NSString *name = [NSString stringWithUTF8String:property_getName(ps[i])];
-        if (zs_relevant(name)) { [s appendFormat:@"  %@ : %s\n", name, property_getAttributes(ps[i])]; cnt++; }
-    }
-    free(ps);
-    return s.length ? s : @"  (无相关)\n";
-}
-
-static NSString *dumpIvars(Class cls) {
-    NSMutableString *s = [NSMutableString string];
-    unsigned int n = 0;
-    Ivar *iv = class_copyIvarList(cls, &n);
-    int cnt = 0;
-    for (unsigned int i = 0; i < n && cnt < 80; i++) {
-        NSString *name = [NSString stringWithUTF8String:ivar_getName(iv[i])];
-        if (zs_relevant(name)) { [s appendFormat:@"  %s %s\n", ivar_getTypeEncoding(iv[i]), ivar_getName(iv[i])]; cnt++; }
-    }
-    free(iv);
-    return s.length ? s : @"  (无相关)\n";
-}
-
-static UIViewController *drillDown(UIViewController *v) {
-    while (v) {
-        if ([v isKindOfClass:[UINavigationController class]]) {
-            v = [(UINavigationController *)v visibleViewController];
-        } else if ([v isKindOfClass:[UITabBarController class]]) {
-            v = [(UITabBarController *)v selectedViewController];
-        } else {
-            break;
-        }
-    }
-    return v;
-}
-
-static void collectListViews(UIView *v, NSMutableArray *out) {
-    if (!v || out.count > 30) return;
-    if ([v isKindOfClass:[UITableView class]] || [v isKindOfClass:[UICollectionView class]]) [out addObject:v];
-    for (UIView *sub in v.subviews) collectListViews(sub, out);
-}
-
-static void dumpSubviews(UIView *v, NSMutableString *out, int depth) {
-    if (!v || depth > 5) return;
-    [out appendFormat:@"  [%d] %@", depth, NSStringFromClass([v class])];
-    if ([v isKindOfClass:[UILabel class]]) [out appendFormat:@"  text=\"%@\"", [(UILabel *)v text]];
-    else if ([v isKindOfClass:[UIButton class]]) [out appendFormat:@"  title=\"%@\"", [[(UIButton *)v titleLabel] text]];
-    [out appendString:@"\n"];
-    for (UIView *sub in v.subviews) dumpSubviews(sub, out, depth + 1);
+static BOOL zs_methodHit(NSString *sel) {
+    NSString *l = [sel lowercaseString];
+    NSArray *kw = @[@"grab",@"rob",@"rush",@"snatch",@"task",@"order",@"waybill",
+                    @"receive",@"accept",@"hall",@"list",@"price",@"distance",@"fee",
+                    @"amount",@"reward",@"deliver",@"dispatch",@"take"];
+    for (NSString *k in kw) if ([l containsString:k]) return YES;
+    return NO;
 }
 
 static NSString *scanReport(UIViewController *hallVC) {
     NSMutableString *out = [NSMutableString string];
-    hallVC = drillDown(hallVC);
-    if (!hallVC) {
-        [out appendString:@"!! 没找到抢单大厅 VC。\n请先【进入抢单大厅页面】，再点 ⚙ → 扫描类名。\n"];
-        return out;
-    }
-    [out appendFormat:@"==== 抢单大厅 VC ====\n%@  (父类: %@)\n",
-        NSStringFromClass([hallVC class]), NSStringFromClass([hallVC superclass])];
-    [out appendString:@"\n--- 相关方法 ---\n"];
-    [out appendString:dumpMethods([hallVC class])];
-    [out appendString:@"\n--- 相关属性 ---\n"];
-    [out appendString:dumpProps([hallVC class])];
-    [out appendString:@"\n--- 相关成员变量 ---\n"];
-    [out appendString:dumpIvars([hallVC class])];
+    [out appendString:@"==== 订单/抢单相关类 ====\n"];
+    unsigned int n = 0;
+    Class *classes = objc_copyClassList(&n);
+    int cnt = 0;
+    for (unsigned int i = 0; i < n && cnt < 60; i++) {
+        const char *cn = class_getName(classes[i]);
+        if (!cn) continue;
+        NSString *name = [NSString stringWithUTF8String:cn];
+        if (!zs_classHit(name) || zs_noise(name)) continue;
+        [out appendFormat:@"\n>>> %@\n", name];
 
-    NSMutableArray *lists = [NSMutableArray array];
-    collectListViews(hallVC.view, lists);
-    [out appendFormat:@"\n==== 列表视图 %lu 个 ====\n", (unsigned long)lists.count];
-    for (UIView *lv in lists) {
-        [out appendFormat:@"\n>>> %@\n", NSStringFromClass([lv class])];
-        id ds = nil;
-        @try { ds = [lv valueForKey:@"dataSource"]; } @catch (NSException *e) {}
-        if (ds) {
-            [out appendFormat:@"dataSource 类: %@\n", NSStringFromClass([ds class])];
-            [out appendString:dumpMethods([ds class])];
+        unsigned int m = 0;
+        Method *ms = class_copyMethodList(classes[i], &m);
+        int mc = 0;
+        for (unsigned int j = 0; j < m && mc < 40; j++) {
+            NSString *sel = NSStringFromSelector(method_getName(ms[j]));
+            if (zs_methodHit(sel)) { [out appendFormat:@"  %@\n", sel]; mc++; }
         }
-        if ([lv isKindOfClass:[UITableView class]]) {
-            UITableView *tv = (UITableView *)lv;
-            [out appendFormat:@"第0组行数: %ld\n", (long)[tv numberOfRowsInSection:0]];
-            UITableViewCell *cell = [tv cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
-            if (cell) {
-                [out appendFormat:@"cell 类: %@\n", NSStringFromClass([cell class])];
-                [out appendString:@"cell 结构(类+文字):\n"];
-                dumpSubviews(cell.contentView, out, 0);
-            }
-            break;
+        free(ms);
+
+        unsigned int pn = 0;
+        objc_property_t *ps = class_copyPropertyList(classes[i], &pn);
+        int pc = 0;
+        for (unsigned int j = 0; j < pn && pc < 20; j++) {
+            NSString *pname = [NSString stringWithUTF8String:property_getName(ps[j])];
+            if (zs_methodHit(pname)) { [out appendFormat:@"  @prop %@ : %s\n", pname, property_getAttributes(ps[j])]; pc++; }
         }
+        free(ps);
+        cnt++;
     }
+    free(classes);
+    if (cnt == 0) [out appendString:@"(没找到，先进入抢单大厅再扫)\n"];
     return out;
 }
 
