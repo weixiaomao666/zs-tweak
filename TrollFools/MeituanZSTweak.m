@@ -247,6 +247,15 @@ static NSString *zs_dumpOrders(void) {
 @end
 
 // ============ 悬浮按钮 ============
+@interface ZSPassthroughView : UIView @end
+@implementation ZSPassthroughView
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    if (hit == self) return nil;   // 空白区域穿透，不挡 App
+    return hit;
+}
+@end
+
 @interface ZSOverlay : NSObject @end
 static UIWindow *g_win = nil;
 
@@ -266,8 +275,12 @@ static UIWindow *g_win = nil;
         g_win = [[UIWindow alloc] initWithFrame:sb];
         g_win.windowLevel = UIWindowLevelAlert + 100;
         g_win.backgroundColor = [UIColor clearColor];
-        g_win.rootViewController = [[UIViewController alloc] init];
-        g_win.rootViewController.view.backgroundColor = [UIColor clearColor];
+
+        ZSPassthroughView *pv = [[ZSPassthroughView alloc] initWithFrame:sb];
+        pv.backgroundColor = [UIColor clearColor];
+        UIViewController *vc = [[UIViewController alloc] init];
+        vc.view = pv;
+        g_win.rootViewController = vc;
         g_win.hidden = NO;
 
         UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -278,7 +291,7 @@ static UIWindow *g_win = nil;
         [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         b.titleLabel.font = [UIFont systemFontOfSize:22];
         [b addTarget:self action:@selector(open) forControlEvents:UIControlEventTouchUpInside];
-        [g_win.rootViewController.view addSubview:b];
+        [pv addSubview:b];
     });
 }
 
